@@ -1,0 +1,37 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>0.1.0.0</Version>
+    <Description>Plays the videos from your X timeline in game.</Description>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <VlcWindowsX86Enabled>false</VlcWindowsX86Enabled>
+    <VlcWindowsArm64Enabled>false</VlcWindowsArm64Enabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <VlcWindowsX64ExcludeFiles Include="libvlc.lib;libvlccore.lib;hrtfs\%2A%2A;lua\%2A%2A;plugins\lua\%2A%2A;plugins\access_output\%2A%2A;plugins\stream_out\%2A%2A;plugins\mux\%2A%2A;plugins\visualization\%2A%2A;plugins\video_splitter\%2A%2A;plugins\services_discovery\%2A%2A" />
+    <!-- Frames go to a CPU buffer (vmem); libvlc would otherwise probe these GPU outputs on every video. -->
+    <VlcWindowsX64ExcludeFiles Include="plugins\d3d9\%2A%2A;plugins\d3d11\%2A%2A;plugins\codec\libdxva2_plugin.dll;plugins\codec\libd3d11va_plugin.dll;plugins\codec\libqsv_plugin.dll;plugins\codec\libmft_plugin.dll" />
+    <VlcWindowsX64ExcludeFiles Include="plugins\video_output\libcaca_plugin.dll;plugins\video_output\libdirect3d11_plugin.dll;plugins\video_output\libdirect3d9_plugin.dll;plugins\video_output\libdirectdraw_plugin.dll;plugins\video_output\libdrawable_plugin.dll;plugins\video_output\libflaschen_plugin.dll;plugins\video_output\libglinterop_dxva2_plugin.dll;plugins\video_output\libgl_plugin.dll;plugins\video_output\libglwin32_plugin.dll;plugins\video_output\libwgl_plugin.dll;plugins\video_output\libwingdi_plugin.dll;plugins\video_output\libwinhibit_plugin.dll;plugins\video_output\libyuv_plugin.dll" />
+    <!-- WASAPI under Wine reports a garbage clock when a stream runs dry, so video ends never arrive. -->
+    <VlcWindowsX64ExcludeFiles Include="plugins\audio_output\libmmdevice_plugin.dll;plugins\audio_output\libwasapi_plugin.dll" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="LibVLCSharp" Version="3.10.2" />
+    <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="TerraFX.Interop.Windows">
+      <HintPath>$(DalamudLibPath)TerraFX.Interop.Windows.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- Dalamud already ships SQLite. -->
+    <Reference Include="SQLite-net">
+      <HintPath>$(DalamudLibPath)SQLite-net.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SQLitePCLRaw.core">
+      <HintPath>$(DalamudLibPath)SQLitePCLRaw.core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

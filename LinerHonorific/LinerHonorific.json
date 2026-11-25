@@ -1,0 +1,9 @@
+{
+  "Author": "taio",
+  "Name": "Liner Honorific",
+  "Punchline": "Your title shows the song you're playing in Liner.",
+  "Description": "Sets your Honorific title to the track currently playing in the Liner music player, and puts your normal title back when the music stops. Linux only: needs the small liner-nowplaying helper from the repo (install-liner-helper.sh), which reads Liner over MPRIS. Requires Honorific. Friends using a sync plugin that supports Honorific see it too.",
+  "ApplicableVersion": "any",
+  "RepoUrl": "https://github.com/JustTaio/taiotools",
+  "Tags": [ "honorific", "title", "music", "liner", "now playing" ]
+}

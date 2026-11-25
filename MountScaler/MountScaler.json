@@ -1,0 +1,9 @@
+{
+  "Author": "taio",
+  "Name": "Mount Scaler",
+  "Punchline": "Mounts grow and shrink with their riders' height.",
+  "Description": "Sizes mounts for how their drivers actually look: height slider, Penumbra racial scaling, Customize+ / Brio scale, and Glamourer race or gender changes. Works on your mount and, optionally, other players' (using the mods you see on them). Riders stay their normal size, and your camera can follow your mount's height. Client-side and visual only.",
+  "ApplicableVersion": "any",
+  "RepoUrl": "https://github.com/JustTaio/taiotools",
+  "Tags": [ "mount", "scale", "height", "racial scaling" ]
+}

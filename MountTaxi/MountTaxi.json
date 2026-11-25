@@ -1,0 +1,9 @@
+{
+  "Author": "taio",
+  "Name": "Mount Taxi",
+  "Punchline": "Teleport, mount up and fly to your map flag in one go.",
+  "Description": "Place a flag, then use /taxi (or the button beside the map). Mount Taxi teleports to the aetheryte closest to the flag with Lifestream, hops the aethernet in cities, summons your chosen mount (a specific one, Mount Roulette, or a random 2-seater / 4-seater) and travels to the flag with vnavmesh. Requires Lifestream and vnavmesh.",
+  "ApplicableVersion": "any",
+  "RepoUrl": "https://github.com/JustTaio/taiotools",
+  "Tags": [ "mount", "teleport", "flag", "navigation", "travel" ]
+}

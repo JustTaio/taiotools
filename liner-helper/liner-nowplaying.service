@@ -1,0 +1,11 @@
+[Unit]
+Description=Write Liner's now-playing track to a file for the LinerHonorific FFXIV plugin
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/liner-nowplaying.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

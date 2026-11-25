@@ -1,0 +1,7 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>0.1.0.0</Version>
+    <Description>Shows the song you're playing in Liner as your Honorific title.</Description>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>

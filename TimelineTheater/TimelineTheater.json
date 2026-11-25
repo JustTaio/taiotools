@@ -1,0 +1,9 @@
+{
+  "Author": "taio",
+  "Name": "Timeline Theater",
+  "Punchline": "Watch the videos from your X timeline in game.",
+  "Description": "Plays the videos and GIFs from your X Following or For You timeline, or from an X search, in an in-game window with seek, next/previous and loop controls. Logs in with your x.com cookies, read straight from Firefox or pasted in. Read-only.",
+  "ApplicableVersion": "any",
+  "Tags": [ "video", "twitter", "x", "media" ],
+  "RepoUrl": "https://github.com/JustTaio/taiotools"
+}
