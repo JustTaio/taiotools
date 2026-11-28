@@ -1,0 +1,353 @@
+using System;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Game.ClientState.Objects.Types;
+using Dalamud.Interface.Windowing;
+
+namespace NaturalPose;
+
+public sealed class MainWindow : Window
+{
+    private static readonly Vector4 On = new(0.25f, 0.65f, 0.35f, 1f);
+    private static readonly Vector4 Off = new(0.6f, 0.25f, 0.25f, 1f);
+    private static readonly Vector4 Dim = new(0.65f, 0.65f, 0.65f, 1f);
+    private static readonly Vector4 Warn = new(1f, 0.55f, 0.35f, 1f);
+
+    private readonly Configuration config;
+    private readonly PoseState state;
+    private readonly Func<string?> engineError;
+    private string filter = string.Empty;
+
+    public MainWindow(Configuration config, PoseState state, Func<string?> engineError)
+        : base("Natural Pose###NaturalPoseMain")
+    {
+        this.config = config;
+        this.state = state;
+        this.engineError = engineError;
+        SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(340, 420), MaximumSize = new Vector2(2000, 2000) };
+        Size = new Vector2(380, 640);
+        SizeCondition = ImGuiCond.FirstUseEver;
+    }
+
+    public override void Draw()
+    {
+        if (!Plugin.ClientState.IsGPosing)
+        {
+            ImGui.TextWrapped("Enter GPose to start posing.");
+            return;
+        }
+        if (engineError() is { } error)
+            ImGui.TextColored(Warn, $"Posing error: {error}");
+
+        DrawLimitsButton();
+        ImGui.Separator();
+        DrawActorPicker();
+
+        lock (state.Lock)
+        {
+            if (state.Selected < 0 || !state.Actors.TryGetValue(state.Selected, out var actor) || !actor.Valid || actor.Info is not { } info)
+            {
+                ImGui.TextColored(Dim, "Pick an actor to pose.");
+                return;
+            }
+            DrawToolbar(actor, info);
+            ImGui.Separator();
+            DrawSelectedBone(actor, info);
+            ImGui.Separator();
+            DrawBoneList(actor, info);
+        }
+    }
+
+    private void DrawLimitsButton()
+    {
+        var on = config.LimitsEnabled;
+        ImGui.PushStyleColor(ImGuiCol.Button, on ? On : Off);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, (on ? On : Off) * 1.15f);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, (on ? On : Off) * 0.9f);
+        if (ImGui.Button(on ? "Realistic limits: ON" : "Realistic limits: OFF", new Vector2(-1, 36)))
+        {
+            config.LimitsEnabled = !on;
+            config.Save();
+        }
+        ImGui.PopStyleColor(3);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("When on, edited joints stop at what a real body can do:\nelbows and knees bend one way, heads don't spin, fingers don't bend backwards.");
+
+        ImGui.SetNextItemWidth(160);
+        if (ImGui.SliderFloat("Leeway", ref config.Leeway, 0f, 30f, "+%.0f°"))
+            config.Save();
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Extra degrees on every limit, for more stylised poses.");
+
+        if (ImGui.Checkbox("Bone overlay", ref config.ShowOverlay))
+            config.Save();
+        ImGui.SameLine();
+        if (ImGui.Checkbox("All bones", ref config.ShowAllBonesInOverlay))
+            config.Save();
+        ImGui.SameLine();
+        if (ImGui.Checkbox("Local gizmo", ref config.GizmoLocal))
+            config.Save();
+        if (ImGui.Checkbox("Drag handles", ref config.DragHandles))
+            config.Save();
+        ImGui.SameLine();
+        if (ImGui.Checkbox("Open when entering GPose", ref config.OpenOnGpose))
+            config.Save();
+    }
+
+    private void DrawActorPicker()
+    {
+        string Name(IGameObject o) => $"{o.Name.TextValue} ##{o.ObjectIndex}";
+
+        IGameObject? current = null;
+        foreach (var o in Plugin.ObjectTable)
+            if (o.ObjectIndex == state.Selected)
+                current = o;
+
+        // Default to whoever GPose has targeted.
+        if (current == null && Plugin.TargetManager.GPoseTarget is ICharacter target)
+        {
+            lock (state.Lock)
+            {
+                state.Selected = target.ObjectIndex;
+                state.SelectedBone = -1;
+            }
+            current = target;
+        }
+
+        ImGui.SetNextItemWidth(-90);
+        if (ImGui.BeginCombo("##actor", current != null ? current.Name.TextValue : "Select actor"))
+        {
+            foreach (var o in Plugin.ObjectTable)
+            {
+                // GPose actors live from index 200 up.
+                if (o.ObjectIndex < 200 || o is not ICharacter)
+                    continue;
+                if (ImGui.Selectable(Name(o), o.ObjectIndex == state.Selected))
+                    Select(o.ObjectIndex);
+            }
+            ImGui.EndCombo();
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("Target", new Vector2(-1, 0)) && Plugin.TargetManager.GPoseTarget is ICharacter t)
+            Select(t.ObjectIndex);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Pose the actor GPose has targeted.");
+    }
+
+    private void Select(int index)
+    {
+        lock (state.Lock)
+        {
+            if (state.Selected != index)
+                state.SelectedBone = -1;
+            state.Selected = index;
+        }
+    }
+
+    private void DrawToolbar(ActorPose actor, SkeletonInfo info)
+    {
+        ImGui.BeginDisabled(!actor.CanUndo);
+        if (ImGui.Button("Undo"))
+            actor.Undo();
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!actor.CanRedo);
+        if (ImGui.Button("Redo"))
+            actor.Redo();
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+
+        var bone = state.SelectedBone;
+        var boneEdited = bone >= 0 && bone < info.Names.Length && actor.Offsets.ContainsKey(info.Names[bone]);
+        ImGui.BeginDisabled(!boneEdited);
+        if (ImGui.Button("Reset bone"))
+        {
+            actor.Snapshot();
+            actor.Offsets.Remove(info.Names[bone]);
+        }
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!actor.IsEdited);
+        if (ImGui.Button("Reset pose"))
+            actor.ResetAll();
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("Clears every bone edit, the hips move and hand shapes, and puts the pins back on the feet.");
+        ImGui.TextColored(Dim, "Drag purple handles to move · right-click a hand or foot to pin it.");
+        ImGui.TextColored(Dim, "Hold Alt while dragging to move towards or away from the camera.");
+        ImGui.TextColored(Dim, "Tip: pause motion in GPose so the animation holds still.");
+    }
+
+    private void DrawSelectedBone(ActorPose actor, SkeletonInfo info)
+    {
+        var bone = state.SelectedBone;
+        if (bone < 0 || bone >= info.Names.Length)
+        {
+            ImGui.TextColored(Dim, "Click a bone dot on screen, or pick one below.");
+            return;
+        }
+
+        var name = info.Names[bone];
+        ImGui.TextUnformatted(JointTable.Label(name));
+        ImGui.SameLine();
+        ImGui.TextColored(Dim, name);
+
+        if (HandShapes.IsHandBone(name))
+            DrawHandShapes(actor, name.EndsWith("_r") ? "r" : "l");
+
+        if (info.Limits[bone] is not { } limit)
+        {
+            ImGui.TextColored(Dim, "No limit on this bone; it moves freely.");
+            return;
+        }
+
+        var view = actor.Bones[bone];
+        if (view.HasReading)
+        {
+            var r = view.Reading;
+            var bend = limit.Spec.Kind == LimitKind.Hinge ? "Bend" : "Swing";
+            ImGui.TextUnformatted($"{bend} {Math.Abs(r.Swing):0}° of {r.SwingMax:0}°   Twist {r.Twist:0}° of ±{r.TwistMax:0}°");
+            if (config.LimitsEnabled && r.Clamped)
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(Warn, "at limit");
+            }
+        }
+        if (limit.Spec.Note is { } note)
+            ImGui.TextColored(Dim, note);
+        if (!config.LimitsEnabled)
+            ImGui.TextColored(Warn, "Limits are off: anything goes.");
+    }
+
+    private void DrawHandShapes(ActorPose actor, string side)
+    {
+        var sides = config.ShapeBothHands ? new[] { "l", "r" } : new[] { side };
+        actor.Shapes.TryGetValue(side, out var current);
+
+        ImGui.TextColored(Dim, config.ShapeBothHands ? "Hand shape (both hands)" : "Hand shape");
+        var first = true;
+        foreach (var shape in Enum.GetValues<HandShape>())
+        {
+            if (!first)
+                ImGui.SameLine();
+            first = false;
+            var active = current?.Shape == shape;
+            if (active)
+                ImGui.PushStyleColor(ImGuiCol.Button, On);
+            if (ImGui.SmallButton(shape.ToString()))
+            {
+                actor.Snapshot();
+                var strength = current?.Strength ?? 1f;
+                foreach (var s in sides)
+                {
+                    actor.Shapes[s] = new HandShapeState { Shape = shape, Strength = strength };
+                    ClearFingerOffsets(actor, s);
+                }
+            }
+            if (active)
+                ImGui.PopStyleColor();
+        }
+
+        if (ImGui.Checkbox("Both hands", ref config.ShapeBothHands))
+            config.Save();
+        if (current != null)
+        {
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(120);
+            var strength = current.Strength * 100f;
+            if (ImGui.SliderFloat("Strength", ref strength, 0f, 100f, "%.0f%%"))
+                foreach (var s in sides)
+                    if (actor.Shapes.TryGetValue(s, out var st))
+                        st.Strength = strength / 100f;
+            if (ImGui.IsItemActivated())
+                actor.Snapshot();
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Clear"))
+            {
+                actor.Snapshot();
+                foreach (var s in sides)
+                    actor.Shapes.Remove(s);
+            }
+        }
+    }
+
+    /// <summary>A new shape replaces the fingers, so earlier tweaks to them go.</summary>
+    private static void ClearFingerOffsets(ActorPose actor, string side)
+    {
+        foreach (var f in HandShapes.Fingers)
+        {
+            actor.Offsets.Remove($"j_{f}_a_{side}");
+            actor.Offsets.Remove($"j_{f}_b_{side}");
+        }
+    }
+
+    private void DrawBoneList(ActorPose actor, SkeletonInfo info)
+    {
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##filter", "Search bones", ref filter, 64);
+
+        if (!ImGui.BeginChild("##bones", new Vector2(0, 0), true))
+        {
+            ImGui.EndChild();
+            return;
+        }
+
+        if (filter.Length > 0)
+        {
+            for (var i = 0; i < info.Names.Length; i++)
+            {
+                var label = JointTable.Label(info.Names[i]);
+                if (!label.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                    && !info.Names[i].Contains(filter, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                BoneSelectable(actor, info, i);
+            }
+        }
+        else
+        {
+            for (var i = 0; i < info.Names.Length; i++)
+                if (info.Parents[i] < 0)
+                    BoneNode(actor, info, i);
+        }
+
+        ImGui.EndChild();
+    }
+
+    private string BoneText(ActorPose actor, SkeletonInfo info, int i)
+    {
+        var name = info.Names[i];
+        var label = JointTable.Label(name);
+        var text = label == name ? name : $"{label}  ({name})";
+        if (actor.Offsets.ContainsKey(name))
+            text += "  *";
+        return $"{text}##{i}";
+    }
+
+    private void BoneSelectable(ActorPose actor, SkeletonInfo info, int i)
+    {
+        if (ImGui.Selectable(BoneText(actor, info, i), state.SelectedBone == i))
+            state.SelectedBone = i;
+    }
+
+    private void BoneNode(ActorPose actor, SkeletonInfo info, int i)
+    {
+        var flags = ImGuiTreeNodeFlags.OpenOnArrow | ImGuiTreeNodeFlags.SpanAvailWidth;
+        if (info.Children[i].Count == 0)
+            flags |= ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen;
+        if (state.SelectedBone == i)
+            flags |= ImGuiTreeNodeFlags.Selected;
+        // Keep the main chain open so the body is one click away.
+        if (info.Limits[i] != null || info.Names[i] is "n_root" or "n_hara")
+            ImGui.SetNextItemOpen(true, ImGuiCond.Once);
+
+        var open = ImGui.TreeNodeEx(BoneText(actor, info, i), flags);
+        if (ImGui.IsItemClicked() && !ImGui.IsItemToggledOpen())
+            state.SelectedBone = i;
+
+        if (info.Children[i].Count == 0 || !open)
+            return;
+        foreach (var c in info.Children[i])
+            BoneNode(actor, info, c);
+        ImGui.TreePop();
+    }
+}

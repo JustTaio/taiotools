@@ -1,0 +1,14 @@
+{
+  "Author": "taio",
+  "Name": "Natural Pose",
+  "Punchline": "Pose actors in GPose without bending anyone the wrong way.",
+  "Description": "A bone posing tool for GPose with one button that turns on realistic joint limits. Elbows and knees only bend the way they really bend, heads can't spin round, and spines and fingers stay within a human range. Drag a hand, foot, hip or head handle and the rest of the body follows, pin hands and feet in place, swing elbows and knees, and pick hand shapes like Fist, Point or Grip. Click a bone to fine-tune it with the rotate gizmo.",
+  "ApplicableVersion": "any",
+  "Tags": [
+    "gpose",
+    "posing",
+    "pose",
+    "skeleton"
+  ],
+  "RepoUrl": "https://github.com/JustTaio/taiotools"
+}

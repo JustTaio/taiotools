@@ -8,6 +8,7 @@ Dalamud plugins for Final Fantasy XIV.
 | [Mount Taxi](#mount-taxi) | Teleport, mount up and fly to your map flag in one go. |
 | [Liner Honorific](#liner-honorific) | Your Honorific title shows the song you're playing in Liner. |
 | [Timeline Theater](#timeline-theater) | Watch the videos from your X timeline in game. |
+| [Natural Pose](#natural-pose) | Pose in GPose by dragging hands and feet, within real joint limits. |
 
 ## Install
 
@@ -74,6 +75,18 @@ Plays the videos and GIFs from your X **Following** or **For You** timeline, or 
 - **Read-only**: it only fetches timelines, searches and your account name. It never likes, posts or follows.
 - **Max videos per account** keeps one busy account (or one heavy retweeter) from filling the list.
 - It uses x.com's unofficial internal web API, the same one the website uses. That's against X's terms and can break whenever X changes its site. If fetching stops working, try **Re-discover** under Advanced settings.
+
+## Natural Pose
+
+A posing tool for GPose. With **Realistic limits** on, every joint stays within a human range: elbows and knees only bend one way, heads can't spin round, and spines, wrists and fingers stop where a real body would. `/npose` opens the window, and it opens by itself when you enter GPose.
+
+- **Drag handles**: drag the purple dot on a hand, foot, the hips or the head and the body follows. A hand reaches with the arm first, then the shoulder and spine join in. Dragging the hips crouches or leans the body with the feet planted. Hold **Alt** while dragging to move toward or away from the camera.
+- **Elbows and knees**: drag them to swing the joint around the limb while the hand or foot stays put.
+- **Pins**: right-click a hand or foot to pin it (gold ring). Pinned limbs stay where they are while you pose the rest. Feet start pinned.
+- **Hand shapes**: select a hand or finger and pick Relaxed, Grip, Fist, Point, Pinch, Spread or Flat, with a strength slider and a both-hands option.
+- **Rotate gizmo**: click any bone to fine-tune it. Undo, redo, reset bone and reset pose are in the toolbar.
+
+Don't pose the same actor in Brio at the same time; the two will fight over the bones.
 
 ## Building
 
