@@ -368,6 +368,7 @@ public sealed unsafe class OverlayWindow : Window
         // World -> model space, then express as an offset on top of the animated rotation.
         var modelRot = Quaternion.Inverse(actor.SkeletonRot) * Quaternion.Normalize(worldRot);
         actor.Offsets[info.Names[bone]] = Quaternion.Normalize(Quaternion.Inverse(b.AnimRot) * modelRot);
+        actor.Unclamped.Remove(info.Names[bone]);
         if (config.Mirror)
             actor.MirrorRoots.Add(Mirror.PairRoot(info, bone));
     }

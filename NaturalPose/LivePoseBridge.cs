@@ -37,6 +37,9 @@ public sealed unsafe class LivePoseBridge
     public bool CanUndo => undo.Count > 0;
     public bool CanRedo => redo.Count > 0;
 
+    /// <summary>A turn on a face/hair/tail skeleton bone. Face bones are kept per expression in LivePose.</summary>
+    public readonly record struct PartialTurn(int Partial, string Bone, Quaternion Rotation, bool Face);
+
     public LivePoseBridge()
     {
         var pi = Plugin.PluginInterface;
@@ -72,24 +75,33 @@ public sealed unsafe class LivePoseBridge
     }
 
     /// <summary>Adds rotation changes (in each bone's own frame) and a body move to the current emote's pose.</summary>
-    public bool Bake(IReadOnlyDictionary<string, Quaternion> rotations, string? hipBone, Vector3 hipShift)
-        => Edit(pose =>
+    public bool Bake(IReadOnlyDictionary<string, Quaternion> rotations, string? hipBone, Vector3 hipShift,
+                     IReadOnlyList<PartialTurn>? partials = null)
+        => Edit((root, pose) =>
         {
             if (hipBone != null && hipShift != Vector3.Zero)
-                Stacks(pose, hipBone).Add(Stack(hipShift, Quaternion.Identity));
+                Stacks(pose, hipBone, 0).Add(Stack(hipShift, Quaternion.Identity));
             foreach (var (bone, rot) in rotations)
-                Stacks(pose, bone).Add(Stack(Vector3.Zero, rot));
+                Stacks(pose, bone, 0).Add(Stack(Vector3.Zero, rot));
+            if (partials == null || partials.Count == 0)
+                return;
+            JsonArray? face = null;
+            foreach (var turn in partials)
+            {
+                var target = turn.Face ? face ??= FacePose(root, pose) : pose;
+                Stacks(target, turn.Bone, turn.Partial).Add(Stack(Vector3.Zero, turn.Rotation));
+            }
         });
 
-    public bool ResetBone(string bone) => Edit(pose =>
+    public bool ResetBone(string bone) => Edit((_, pose) =>
     {
         for (var i = pose.Count - 1; i >= 0; i--)
-            if (IsBone(pose[i], bone))
+            if (IsBone(pose[i], bone, 0))
                 pose.RemoveAt(i);
     });
 
     /// <summary>Clears the pose for the emote you're doing now (other emotes keep theirs).</summary>
-    public bool ResetCurrent() => Edit(pose => pose.Clear());
+    public bool ResetCurrent() => Edit((_, pose) => pose.Clear());
 
     public void Undo()
     {
@@ -132,7 +144,7 @@ public sealed unsafe class LivePoseBridge
             undo.RemoveAt(0);
     }
 
-    private bool Edit(Action<JsonArray> change)
+    private bool Edit(Action<JsonObject, JsonArray> change)
     {
         if (Read() is not { } json)
             return false;
@@ -143,7 +155,7 @@ public sealed unsafe class LivePoseBridge
                 Problem = "LivePose sent a pose this version doesn't understand.";
                 return false;
             }
-            change(CurrentPose(root));
+            change(root, CurrentPose(root));
             Remember(json);
             redo.Clear();
             Send(root.ToJsonString());
@@ -201,13 +213,35 @@ public sealed unsafe class LivePoseBridge
     // --- LivePose's pose JSON ---
 
     /// <summary>The emote LivePose keys poses by: the base and upper-body animation timelines.</summary>
-    private static (ushort Main, ushort Upper) ActiveTimelines()
+    private static (ushort Main, ushort Upper, ushort Face) ActiveTimelines()
     {
         var player = Plugin.ObjectTable.LocalPlayer;
         if (player == null)
-            return (0, 0);
+            return (0, 0, 0);
         var chr = (Character*)player.Address;
-        return ((ushort)chr->Timeline.TimelineSequencer.GetSlotTimeline(0), (ushort)chr->Timeline.TimelineSequencer.GetSlotTimeline(1));
+        var seq = &chr->Timeline.TimelineSequencer;
+        return ((ushort)seq->GetSlotTimeline(0), (ushort)seq->GetSlotTimeline(1), (ushort)seq->GetSlotTimeline(2));
+    }
+
+    /// <summary>LivePose keeps face bones per facial expression; this is the list for the current one.</summary>
+    private static JsonArray FacePose(JsonObject root, JsonArray bodyPose)
+    {
+        if (root["CursedPose"] is JsonArray)
+            return bodyPose;
+        var face = ActiveTimelines().Face;
+        if (root["FacePoses"] is not JsonArray faces)
+            root["FacePoses"] = faces = new JsonArray();
+        foreach (var entry in faces)
+        {
+            if (entry is not JsonObject e || Int(e["TimelineId"]) != face)
+                continue;
+            if (e["Pose"] is not JsonArray pose)
+                e["Pose"] = pose = new JsonArray();
+            return pose;
+        }
+        var created = new JsonArray();
+        faces.Add(new JsonObject { ["TimelineId"] = face, ["SecondaryTimelineId"] = 0, ["Pose"] = created });
+        return created;
     }
 
     private static int Int(JsonNode? node) => node is JsonValue v && v.TryGetValue<int>(out var i) ? i : -1;
@@ -218,7 +252,7 @@ public sealed unsafe class LivePoseBridge
         if (root["CursedPose"] is JsonArray cursed)
             return cursed;
 
-        var (main, upper) = ActiveTimelines();
+        var (main, upper, _) = ActiveTimelines();
         if (root["BodyPoses"] is not JsonArray bodies)
             root["BodyPoses"] = bodies = new JsonArray();
         foreach (var entry in bodies)
@@ -234,22 +268,22 @@ public sealed unsafe class LivePoseBridge
         return created;
     }
 
-    private static bool IsBone(JsonNode? entry, string bone)
+    private static bool IsBone(JsonNode? entry, string bone, int partial)
     {
         if (entry?["BonePoseInfoId"] is not JsonObject id)
             return false;
-        if ((string?)id["BoneName"] != bone || Int(id["Partial"]) != 0)
+        if ((string?)id["BoneName"] != bone || Int(id["Partial"]) != partial)
             return false;
         // The body skeleton's slot ("Character"), written as a number or a name.
         return id["Slot"] is JsonValue slot
                && ((slot.TryGetValue<int>(out var n) && n == 0) || (slot.TryGetValue<string>(out var s) && s == "Character"));
     }
 
-    private static JsonArray Stacks(JsonArray pose, string bone)
+    private static JsonArray Stacks(JsonArray pose, string bone, int partial)
     {
         foreach (var entry in pose)
         {
-            if (!IsBone(entry, bone))
+            if (!IsBone(entry, bone, partial))
                 continue;
             if (entry!["Stacks"] is not JsonArray stacks)
                 entry["Stacks"] = stacks = new JsonArray();
@@ -258,7 +292,7 @@ public sealed unsafe class LivePoseBridge
         var created = new JsonArray();
         pose.Add(new JsonObject
         {
-            ["BonePoseInfoId"] = new JsonObject { ["BoneName"] = bone, ["Partial"] = 0, ["Slot"] = 0 },
+            ["BonePoseInfoId"] = new JsonObject { ["BoneName"] = bone, ["Partial"] = partial, ["Slot"] = 0 },
             ["Stacks"] = created,
         });
         return created;

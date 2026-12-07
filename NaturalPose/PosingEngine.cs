@@ -252,6 +252,13 @@ public sealed unsafe class PosingEngine : IDisposable
                 state.Drag = drag = null;
         }
 
+        var hipRoot = HipRoot(info);
+        if (actor.PendingLoad is { } load)
+        {
+            actor.PendingLoad = null;
+            ApplyLoad(skel, pose, info, actor, load, hipRoot);
+        }
+
         // 2. Hand shapes replace the animation's fingers (blended by strength).
         foreach (var (side, shape) in actor.Shapes)
             foreach (var (bone, local) in HandShapes.Locals(info, side, shape.Shape))
@@ -261,7 +268,6 @@ public sealed unsafe class PosingEngine : IDisposable
             }
 
         // 3. Hips move.
-        var hipRoot = HipRoot(info);
         if (hipRoot >= 0 && actor.HipShift != Vector3.Zero)
         {
             var t = Model(pose, hipRoot, true);
@@ -270,6 +276,16 @@ public sealed unsafe class PosingEngine : IDisposable
         }
 
         // 4. Per-bone offsets, clamped to the joint limits.
+        var fitting = actor.FitPending;
+        if (fitting)
+        {
+            // Give every jointed bone an offset so the clamp below reaches all of them.
+            actor.FitPending = false;
+            actor.Unclamped.Clear();
+            for (var i = 0; i < count; i++)
+                if (info.Limits[i] != null)
+                    actor.Offsets.TryAdd(info.Names[i], Quaternion.Identity);
+        }
         for (var i = 0; i < count; i++)
         {
             ref var view = ref actor.Bones[i];
@@ -286,7 +302,8 @@ public sealed unsafe class PosingEngine : IDisposable
             if (shaped)
                 baseLocal[i] = Quaternion.Normalize(Quaternion.Slerp(animLocal[i], shapeLocal[i]!.Value, shapeStrength[i]));
 
-            var limit = limitsOn ? info.Limits[i] : null;
+            // Bones from a loaded pose keep their exact look until someone edits them.
+            var limit = limitsOn && !actor.Unclamped.Contains(info.Names[i]) ? info.Limits[i] : null;
             var refRot = limit != null ? ReadRot(pose, limit.Reference) : Quaternion.Identity;
 
             var anim = Quaternion.Normalize(parentRot * baseLocal[i]);
@@ -303,6 +320,14 @@ public sealed unsafe class PosingEngine : IDisposable
             Model(pose, i, true)->Rotation = FromQ(target);
             touched = true;
         }
+        if (fitting)
+        {
+            foreach (var name in new List<string>(actor.Offsets.Keys))
+                if (actor.Offsets[name] == Quaternion.Identity)
+                    actor.Offsets.Remove(name);
+            if (state.Mode == PoseMode.LivePose)
+                actor.BakePending = true;
+        }
 
         // 5. Handle drag in progress.
         if (drag != null && drag.Bone >= 0 && drag.Bone < count)
@@ -311,21 +336,23 @@ public sealed unsafe class PosingEngine : IDisposable
             touched = true;
         }
 
-        if (touched)
-        {
-            ReparentPartials(skel, pose, info);
-            UpdateAttachments(cb);
-        }
-
         // 6. Mirror the edited side's limbs onto the other side.
         if (MirrorStep(pose, info, actor, drag))
             touched = true;
+
+        // Face, hair and tail skeletons and weapons follow the body; then loaded face/hair offsets go on top.
+        if (touched || actor.PartialOffsets.Count > 0)
+        {
+            ReparentPartials(skel, pose, info);
+            ApplyPartialOffsets(skel, actor);
+            UpdateAttachments(cb);
+        }
 
         // 7. LivePose: hand finished edits over, so LivePose saves and shares them.
         if (state.Mode == PoseMode.LivePose && actor.BakePending && state.Drag == null)
         {
             actor.BakePending = false;
-            Bake(info, actor, hipRoot);
+            Bake(skel, info, actor, hipRoot);
         }
 
         // 8. Capture world transforms for the overlay and gizmo.
@@ -350,7 +377,173 @@ public sealed unsafe class PosingEngine : IDisposable
                 view.HasReading = true;
             }
         }
+
+        // 9. Save what's on screen.
+        if (actor.SaveRequest is { } path)
+        {
+            actor.SaveRequest = null;
+            Save(skel, path);
+        }
         return true;
+    }
+
+    /// <summary>Partial skeletons (0 = body, then face, hair, tail...) with their pose and the bone that hangs off the body.</summary>
+    private static List<(int Partial, nint Pose, int Root)> Partials(FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton* skel)
+    {
+        var list = new List<(int, nint, int)>();
+        for (var p = 0; p < skel->PartialSkeletonCount; p++)
+        {
+            var partial = &skel->PartialSkeletons[p];
+            var pose = partial->GetHavokPose(0);
+            if (pose == null || pose->Skeleton == null || pose->Skeleton->Bones.Length == 0)
+                continue;
+            var root = p == 0 ? -1 : partial->ConnectedBoneIndex;
+            if (p > 0 && (root < 0 || root >= pose->Skeleton->Bones.Length))
+                root = 0;
+            list.Add((p, (nint)pose, root));
+        }
+        return list;
+    }
+
+    private static string BoneName(hkaPose* pose, int i) => pose->Skeleton->Bones[i].Name.String ?? string.Empty;
+
+    private static int ParentOf(hkaPose* pose, int i) => i < pose->Skeleton->ParentIndices.Length ? pose->Skeleton->ParentIndices[i] : -1;
+
+    /// <summary>Whether a face-skeleton bone hangs off j_f_face (LivePose keeps those per expression).</summary>
+    private static bool IsFaceBone(hkaPose* pose, int i)
+    {
+        for (var j = i; j >= 0; j = ParentOf(pose, j))
+            if (BoneName(pose, j) == "j_f_face")
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Turns a pose file into offsets on top of the current frame: each bone gets the file's turn
+    /// relative to its parent (rotations only, like Brio's default), so it fits this actor's body.
+    /// </summary>
+    private void ApplyLoad(FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton* skel, hkaPose* pose, SkeletonInfo info,
+                           ActorPose actor, LoadRequest load, int hipRoot)
+    {
+        if (state.Mode != PoseMode.LivePose)
+            actor.Snapshot();
+        actor.ClearLayer();
+        var file = load.Bones;
+        var loaded = 0;
+
+        Quaternion? FileLocal(string bone, string? parent)
+        {
+            if (!file.TryGetValue(bone, out var b))
+                return null;
+            if (parent == null)
+                return b.Rotation;
+            return file.TryGetValue(parent, out var pb) ? Quaternion.Normalize(Quaternion.Inverse(pb.Rotation) * b.Rotation) : null;
+        }
+
+        for (var i = 0; i < info.Names.Length; i++)
+        {
+            var name = info.Names[i];
+            if (!PoseFile.Loads(name, load.BodyOnly))
+                continue;
+            var p = info.Parents[i];
+            if (FileLocal(name, p >= 0 ? info.Names[p] : null) is not { } target)
+                continue;
+            loaded++;
+            var offset = Quaternion.Normalize(Quaternion.Inverse(animLocal[i]) * target);
+            if (MathF.Abs(offset.W) > 0.9999999f)
+                continue;
+            actor.Offsets[name] = offset;
+            actor.Unclamped.Add(name);
+        }
+
+        foreach (var (p, partPosePtr, root) in Partials(skel))
+        {
+            var partPose = (hkaPose*)partPosePtr;
+            if (p == 0)
+                continue;
+            for (var j = 0; j < partPose->Skeleton->Bones.Length; j++)
+            {
+                var parent = ParentOf(partPose, j);
+                if (j == root || parent < 0)
+                    continue;
+                var name = BoneName(partPose, j);
+                if (!PoseFile.Loads(name, load.BodyOnly) || FileLocal(name, BoneName(partPose, parent)) is not { } target)
+                    continue;
+                loaded++;
+                var current = Quaternion.Normalize(Quaternion.Inverse(ReadRot(partPose, parent)) * ReadRot(partPose, j));
+                var offset = Quaternion.Normalize(Quaternion.Inverse(current) * target);
+                if (MathF.Abs(offset.W) <= 0.9999999f)
+                    actor.PartialOffsets[name] = offset;
+            }
+        }
+
+        if (load.IncludeHips && hipRoot >= 0 && file.TryGetValue(info.Names[hipRoot], out var hips))
+            actor.HipShift = hips.Position - ReadPos(pose, hipRoot);
+
+        if (state.Mode == PoseMode.LivePose)
+            actor.BakePending = true;
+        state.Tell(loaded > 0 ? $"Loaded {loaded} bones." : "None of the bones in that file match this skeleton.", loaded == 0);
+    }
+
+    /// <summary>Loaded face and hair turns, on top of the game's (index order, so parents go first).</summary>
+    private static void ApplyPartialOffsets(FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton* skel, ActorPose actor)
+    {
+        if (actor.PartialOffsets.Count == 0)
+            return;
+        foreach (var (p, posePtr, root) in Partials(skel))
+        {
+            var pose = (hkaPose*)posePtr;
+            if (p == 0)
+                continue;
+            for (var j = 0; j < pose->Skeleton->Bones.Length; j++)
+            {
+                var parent = ParentOf(pose, j);
+                if (j == root || parent < 0 || !actor.PartialOffsets.TryGetValue(BoneName(pose, j), out var offset))
+                    continue;
+                var parentRot = ReadRot(pose, parent);
+                var local = Quaternion.Inverse(parentRot) * ReadRot(pose, j);
+                Model(pose, j, true)->Rotation = FromQ(Quaternion.Normalize(parentRot * local * offset));
+            }
+        }
+    }
+
+    /// <summary>Writes the visible pose (body, face, hair, tail) as a Brio pose file, off the game thread.</summary>
+    private void Save(FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton* skel, string path)
+    {
+        var bones = new List<(string, PoseFileBone)>();
+        var seen = new HashSet<string>();
+        foreach (var (p, posePtr, root) in Partials(skel))
+        {
+            var pose = (hkaPose*)posePtr;
+            for (var j = 0; j < pose->Skeleton->Bones.Length; j++)
+            {
+                if (j == root)
+                    continue; // A face/hair root is a copy of the body bone it hangs from.
+                var name = BoneName(pose, j);
+                if (name.Length == 0 || !seen.Add(name))
+                    continue;
+                var t = Model(pose, j, false);
+                bones.Add((name, new PoseFileBone(
+                    new Vector3(t->Translation.X, t->Translation.Y, t->Translation.Z),
+                    ToQ(t->Rotation),
+                    new Vector3(t->Scale.X, t->Scale.Y, t->Scale.Z))));
+            }
+        }
+        var model = new PoseFileBone(skel->Transform.Position, skel->Transform.Rotation, skel->Transform.Scale);
+        var version = Framework.Instance() != null ? Framework.Instance()->GameVersionString : null;
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                PoseFile.Write(path, bones, model, version);
+                state.Tell($"Saved {System.IO.Path.GetFileName(path)}.");
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.Error(e, "Natural Pose: saving the pose failed");
+                state.Tell($"Couldn't save: {e.Message}", true);
+            }
+        });
     }
 
     // A pose import swaps most of the body in one frame; animation and other posing tools move a few bones at a time.
@@ -439,6 +632,8 @@ public sealed unsafe class PosingEngine : IDisposable
             var dstLocal = Mirror.Local(info, b, t, Quaternion.Normalize(srcLocal));
 
             var offset = Quaternion.Normalize(Quaternion.Inverse(baseLocal[t]) * dstLocal);
+            if (!actor.Unclamped.Contains(srcName))
+                actor.Unclamped.Remove(dstName);
             if (MathF.Abs(offset.W) > 0.9999999f)
                 actor.Offsets.Remove(dstName);
             else
@@ -452,8 +647,19 @@ public sealed unsafe class PosingEngine : IDisposable
     /// Turns everything Natural Pose is adding (offsets, hand shapes, the hips move) into turns on
     /// top of what the bones get from the game and LivePose now, and adds them to LivePose's pose.
     /// </summary>
-    private void Bake(SkeletonInfo info, ActorPose actor, int hipRoot)
+    private void Bake(FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton* skel, SkeletonInfo info, ActorPose actor, int hipRoot)
     {
+        var partials = new List<LivePoseBridge.PartialTurn>();
+        if (actor.PartialOffsets.Count > 0)
+            foreach (var (p, posePtr, root) in Partials(skel))
+            {
+                var pose = (hkaPose*)posePtr;
+                if (p == 0)
+                    continue;
+                for (var j = 0; j < pose->Skeleton->Bones.Length; j++)
+                    if (j != root && actor.PartialOffsets.TryGetValue(BoneName(pose, j), out var turn))
+                        partials.Add(new LivePoseBridge.PartialTurn(p, BoneName(pose, j), turn, IsFaceBone(pose, j)));
+            }
         var rotations = new Dictionary<string, Quaternion>();
         for (var i = 0; i < info.Names.Length; i++)
         {
@@ -469,12 +675,12 @@ public sealed unsafe class PosingEngine : IDisposable
         }
         var hipShift = actor.HipShift;
         var hipBone = hipRoot >= 0 ? info.Names[hipRoot] : null;
-        if (rotations.Count == 0 && hipShift == Vector3.Zero)
+        if (rotations.Count == 0 && hipShift == Vector3.Zero && partials.Count == 0)
             return;
 
         Plugin.Framework.RunOnFrameworkThread(() =>
         {
-            if (!livePose.Bake(rotations, hipBone, hipShift))
+            if (!livePose.Bake(rotations, hipBone, hipShift, partials))
                 return; // Keep the edits here so nothing is lost; the window shows why.
             // LivePose applies it on its next tick; drop ours on the same tick so nothing doubles up.
             Plugin.Framework.RunOnTick(() =>
@@ -553,6 +759,7 @@ public sealed unsafe class PosingEngine : IDisposable
             if (!rig.Changed[i])
                 continue;
             actor.Offsets[info.Names[i]] = Quaternion.Normalize(Quaternion.Inverse(baseLocal[i]) * rig.LocalRot[i]);
+            actor.Unclamped.Remove(info.Names[i]);
             Model(pose, i, true)->Rotation = FromQ(rig.Rot[i]);
         }
     }

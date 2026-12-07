@@ -2,6 +2,7 @@ using System;
 using Dalamud.Game;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Command;
+using Dalamud.Interface.ImGuiFileDialog;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
 using Dalamud.Plugin;
@@ -22,6 +23,8 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IGameInteropProvider GameInterop { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static ICondition Condition { get; private set; } = null!;
+
+    internal static readonly FileDialogManager FileDialogs = new();
 
     private static readonly string[] Commands = ["/naturalpose", "/npose"];
 
@@ -50,6 +53,7 @@ public sealed class Plugin : IDalamudPlugin
         // Dalamud hides plugin windows in GPose unless told otherwise, and GPose is the only place this works.
         PluginInterface.UiBuilder.DisableGposeUiHide = true;
         PluginInterface.UiBuilder.Draw += windows.Draw;
+        PluginInterface.UiBuilder.Draw += FileDialogs.Draw;
         PluginInterface.UiBuilder.OpenMainUi += mainWindow.Toggle;
         PluginInterface.UiBuilder.OpenConfigUi += mainWindow.Toggle;
         Framework.Update += OnUpdate;
@@ -91,6 +95,7 @@ public sealed class Plugin : IDalamudPlugin
         Framework.Update -= OnUpdate;
         PluginInterface.UiBuilder.OpenConfigUi -= mainWindow.Toggle;
         PluginInterface.UiBuilder.OpenMainUi -= mainWindow.Toggle;
+        PluginInterface.UiBuilder.Draw -= FileDialogs.Draw;
         PluginInterface.UiBuilder.Draw -= windows.Draw;
         foreach (var command in Commands)
             CommandManager.RemoveHandler(command);

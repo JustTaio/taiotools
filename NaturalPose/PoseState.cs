@@ -60,6 +60,15 @@ public sealed class ActorPose
     /// <summary>Hand shape per side ("l"/"r").</summary>
     public readonly Dictionary<string, HandShapeState> Shapes = new();
     public readonly HashSet<string> Pins = new(Handles.DefaultPins);
+    /// <summary>Face/hair/tail skeleton bones: rotation offsets by name (set by loading a pose).</summary>
+    public readonly Dictionary<string, Quaternion> PartialOffsets = new();
+    /// <summary>Bones that came from a loaded pose and keep their exact look until edited (limits skip them).</summary>
+    public readonly HashSet<string> Unclamped = new();
+
+    public LoadRequest? PendingLoad;
+    public string? SaveRequest;
+    /// <summary>Pull every joint back within its limit on the next frame.</summary>
+    public bool FitPending;
 
     private readonly Stack<Saved> undo = new();
     private readonly Stack<Saved> redo = new();
@@ -84,16 +93,18 @@ public sealed class ActorPose
 
     public bool CanUndo => undo.Count > 0;
     public bool CanRedo => redo.Count > 0;
-    public bool IsEdited => Offsets.Count > 0 || HipShift != Vector3.Zero || Shapes.Count > 0;
+    public bool IsEdited => Offsets.Count > 0 || HipShift != Vector3.Zero || Shapes.Count > 0 || PartialOffsets.Count > 0;
 
-    private sealed record Saved(Dictionary<string, Quaternion> Offsets, Vector3 HipShift, Dictionary<string, HandShapeState> Shapes);
+    private sealed record Saved(Dictionary<string, Quaternion> Offsets, Vector3 HipShift, Dictionary<string, HandShapeState> Shapes,
+                                Dictionary<string, Quaternion> PartialOffsets, HashSet<string> Unclamped);
 
     private Saved Take()
     {
         var shapes = new Dictionary<string, HandShapeState>();
         foreach (var (k, v) in Shapes)
             shapes[k] = v.Clone();
-        return new Saved(new Dictionary<string, Quaternion>(Offsets), HipShift, shapes);
+        return new Saved(new Dictionary<string, Quaternion>(Offsets), HipShift, shapes,
+                         new Dictionary<string, Quaternion>(PartialOffsets), new HashSet<string>(Unclamped));
     }
 
     private void Restore(Saved s)
@@ -105,6 +116,11 @@ public sealed class ActorPose
         Shapes.Clear();
         foreach (var (k, v) in s.Shapes)
             Shapes[k] = v.Clone();
+        PartialOffsets.Clear();
+        foreach (var (k, v) in s.PartialOffsets)
+            PartialOffsets[k] = v;
+        Unclamped.Clear();
+        Unclamped.UnionWith(s.Unclamped);
     }
 
     public void Snapshot()
@@ -135,9 +151,7 @@ public sealed class ActorPose
     public void ClearForNewPose()
     {
         Snapshot();
-        Offsets.Clear();
-        HipShift = Vector3.Zero;
-        Shapes.Clear();
+        ClearLayer();
         ClearedForNewPose = DateTime.Now;
     }
 
@@ -147,14 +161,14 @@ public sealed class ActorPose
         Offsets.Clear();
         HipShift = Vector3.Zero;
         Shapes.Clear();
+        PartialOffsets.Clear();
+        Unclamped.Clear();
     }
 
     public void ResetAll()
     {
         Snapshot();
-        Offsets.Clear();
-        HipShift = Vector3.Zero;
-        Shapes.Clear();
+        ClearLayer();
         Pins.Clear();
         Pins.UnionWith(Handles.DefaultPins);
     }
@@ -169,6 +183,17 @@ public sealed class PoseState
     public int SelectedBone = -1;
     public DragState? Drag;
     public volatile PoseMode Mode;
+    /// <summary>Last save/load result for the window.</summary>
+    public string? Notice;
+    public bool NoticeIsError;
+    public DateTime NoticeTime;
+
+    public void Tell(string text, bool error = false)
+    {
+        Notice = text;
+        NoticeIsError = error;
+        NoticeTime = DateTime.Now;
+    }
 
     public ActorPose Get(int objectIndex)
     {

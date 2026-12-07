@@ -105,9 +105,9 @@
     "InternalName": "NaturalPose",
     "Author": "taio",
     "Name": "Natural Pose",
-    "AssemblyVersion": "0.2.0.0",
+    "AssemblyVersion": "0.3.0.0",
     "Punchline": "Pose actors in GPose without bending anyone the wrong way.",
-    "Description": "A bone posing tool for GPose with one button that turns on realistic joint limits. Elbows and knees only bend the way they really bend, heads can't spin round, and spines and fingers stay within a human range. Drag a hand, foot, hip or head handle and the rest of the body follows, pin hands and feet in place, swing elbows and knees, and pick hand shapes like Fist, Point or Grip. Mirror mode keeps both sides symmetrical, and with Simple Heels' LivePose you can pose yourself out in the world for synced friends to see. Click a bone to fine-tune it with the rotate gizmo.",
+    "Description": "A bone posing tool for GPose with one button that turns on realistic joint limits. Elbows and knees only bend the way they really bend, heads can't spin round, and spines and fingers stay within a human range. Drag a hand, foot, hip or head handle and the rest of the body follows, pin hands and feet in place, swing elbows and knees, and pick hand shapes like Fist, Point or Grip. Mirror mode keeps both sides symmetrical, and with Simple Heels' LivePose you can pose yourself out in the world for synced friends to see. Save and load Brio .pose files. Click a bone to fine-tune it with the rotate gizmo.",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/JustTaio/taiotools",
     "Tags": [
@@ -121,9 +121,9 @@
     "IsHide": false,
     "IsTestingExclusive": false,
     "AcceptsFeedback": false,
-    "LastUpdate": 1796656278,
-    "DownloadLinkInstall": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.2.0/NaturalPose.zip",
-    "DownloadLinkUpdate": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.2.0/NaturalPose.zip",
-    "DownloadLinkTesting": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.2.0/NaturalPose.zip"
+    "LastUpdate": 1796657468,
+    "DownloadLinkInstall": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.3.0/NaturalPose.zip",
+    "DownloadLinkUpdate": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.3.0/NaturalPose.zip",
+    "DownloadLinkTesting": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.3.0/NaturalPose.zip"
   }
 ]

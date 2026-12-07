@@ -242,11 +242,88 @@ public sealed class MainWindow : Window
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Makes the left side mirror the right: arms, legs, hands and feet.");
 
+        DrawFileButtons(actor, live);
+
         if (!live && (DateTime.Now - actor.ClearedForNewPose).TotalSeconds < 10)
             ImGui.TextColored(Warn, "A new pose was loaded (e.g. a Brio import), so this actor's edits were cleared. Undo brings them back.");
         ImGui.TextColored(Dim, "Drag purple handles to move · right-click a hand or foot to pin it.");
         ImGui.TextColored(Dim, "Hold Alt while dragging to move towards or away from the camera.");
         ImGui.TextColored(Dim, "Tip: pause motion in GPose so the animation holds still.");
+    }
+
+    private void DrawFileButtons(ActorPose actor, bool live)
+    {
+        if (ImGui.Button("Save pose"))
+        {
+            var name = $"Natural Pose {DateTime.Now:yyyy-MM-dd HHmm}";
+            Plugin.FileDialogs.SaveFileDialog("Save pose", "Brio pose{.pose}", name, PoseFile.Extension, (ok, path) =>
+            {
+                if (!ok)
+                    return;
+                Remember(path);
+                lock (state.Lock)
+                    if (state.Actors.TryGetValue(state.Selected, out var a))
+                        a.SaveRequest = path;
+            }, PoseFile.StartFolder(config.LastPoseFolder), true);
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Saves what you see as a Brio .pose file (body, face and hair). Brio can load it too.");
+        ImGui.SameLine();
+        if (ImGui.Button("Load pose"))
+            OpenLoad(bodyOnly: false);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Loads a Brio .pose file: body and facial expression.");
+        ImGui.SameLine();
+        if (ImGui.Button("Load body only"))
+            OpenLoad(bodyOnly: true);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Loads only the body from a Brio .pose file; the head and face stay as they are.");
+
+        if (ImGui.Checkbox("Include hips position", ref config.LoadHips))
+            config.Save();
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Also moves the hips to where they are in the file, for sitting or kneeling poses.\nOff: only joint turns load, so the pose fits this body.");
+        ImGui.SameLine();
+        if (ImGui.Button("Fit to limits"))
+        {
+            if (!live)
+                actor.Snapshot();
+            actor.FitPending = true;
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Loaded poses keep their exact look. This pulls every joint back within its limit.");
+
+        if (state.Notice is { } notice && (DateTime.Now - state.NoticeTime).TotalSeconds < 8)
+            ImGui.TextColored(state.NoticeIsError ? Warn : Dim, notice);
+    }
+
+    private void OpenLoad(bool bodyOnly)
+    {
+        var hips = config.LoadHips;
+        Plugin.FileDialogs.OpenFileDialog(bodyOnly ? "Load body from pose" : "Load pose", "Brio pose{.pose}", (ok, paths) =>
+        {
+            if (!ok || paths.Count == 0)
+                return;
+            var path = paths[0];
+            Remember(path);
+            try
+            {
+                var bones = PoseFile.Read(path);
+                lock (state.Lock)
+                    if (state.Actors.TryGetValue(state.Selected, out var a))
+                        a.PendingLoad = new LoadRequest(bones, bodyOnly, hips);
+            }
+            catch (Exception e)
+            {
+                state.Tell($"Couldn't load {System.IO.Path.GetFileName(path)}: {e.Message}", true);
+            }
+        }, 1, PoseFile.StartFolder(config.LastPoseFolder), true);
+    }
+
+    private void Remember(string path)
+    {
+        config.LastPoseFolder = System.IO.Path.GetDirectoryName(path);
+        config.Save();
     }
 
     private void CopySide(ActorPose actor, string from)
@@ -372,8 +449,11 @@ public sealed class MainWindow : Window
     {
         foreach (var f in HandShapes.Fingers)
         {
-            actor.Offsets.Remove($"j_{f}_a_{side}");
-            actor.Offsets.Remove($"j_{f}_b_{side}");
+            foreach (var bone in new[] { $"j_{f}_a_{side}", $"j_{f}_b_{side}" })
+            {
+                actor.Offsets.Remove(bone);
+                actor.Unclamped.Remove(bone);
+            }
         }
     }
 
