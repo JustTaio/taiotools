@@ -15,6 +15,9 @@ public struct BoneView
     public bool HasReading;
 }
 
+/// <summary>Where posing happens: in GPose on any GPose actor, or on yourself in the world through LivePose.</summary>
+public enum PoseMode { None, GPose, LivePose }
+
 public enum HandleKind { None, Hand, Foot, Hips, Head, Elbow, Knee }
 
 public static class Handles
@@ -69,6 +72,15 @@ public sealed class ActorPose
     public Quaternion[] Incoming = [];
     /// <summary>When edits were last cleared because a new pose came in.</summary>
     public DateTime ClearedForNewPose = DateTime.MinValue;
+    /// <summary>Frames to skip new-pose detection for (right after handing edits to LivePose).</summary>
+    public int QuietFrames;
+
+    /// <summary>Paired subtrees (by root bone) to mirror to the other side this frame.</summary>
+    public readonly HashSet<int> MirrorRoots = new();
+    /// <summary>"l" or "r": copy that whole side to the other one this frame.</summary>
+    public string? MirrorAllFrom;
+    /// <summary>LivePose mode: hand the current edits to LivePose at the end of this frame.</summary>
+    public bool BakePending;
 
     public bool CanUndo => undo.Count > 0;
     public bool CanRedo => redo.Count > 0;
@@ -129,6 +141,14 @@ public sealed class ActorPose
         ClearedForNewPose = DateTime.Now;
     }
 
+    /// <summary>Drops the edits without an undo step (they now live in LivePose's pose).</summary>
+    public void ClearLayer()
+    {
+        Offsets.Clear();
+        HipShift = Vector3.Zero;
+        Shapes.Clear();
+    }
+
     public void ResetAll()
     {
         Snapshot();
@@ -148,6 +168,7 @@ public sealed class PoseState
     public int Selected = -1;
     public int SelectedBone = -1;
     public DragState? Drag;
+    public volatile PoseMode Mode;
 
     public ActorPose Get(int objectIndex)
     {

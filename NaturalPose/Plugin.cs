@@ -1,5 +1,6 @@
 using System;
 using Dalamud.Game;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
@@ -20,21 +21,23 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static ISigScanner SigScanner { get; private set; } = null!;
     [PluginService] internal static IGameInteropProvider GameInterop { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
+    [PluginService] internal static ICondition Condition { get; private set; } = null!;
 
     private static readonly string[] Commands = ["/naturalpose", "/npose"];
 
     private readonly Configuration config;
     private readonly PoseState state = new();
     private readonly PosingEngine engine;
+    private readonly LivePoseBridge livePose = new();
     private readonly WindowSystem windows = new("NaturalPose");
     private readonly MainWindow mainWindow;
 
     public Plugin()
     {
         config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
-        engine = new PosingEngine(config, state);
+        engine = new PosingEngine(config, state, livePose);
 
-        mainWindow = new MainWindow(config, state, () => engine.Error);
+        mainWindow = new MainWindow(config, state, livePose, () => engine.Error);
         windows.AddWindow(mainWindow);
         windows.AddWindow(new OverlayWindow(config, state));
 
@@ -53,6 +56,7 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private bool wasGposing;
+    private bool wasLivePose;
 
     private void OnUpdate(IFramework framework)
     {
@@ -60,7 +64,27 @@ public sealed class Plugin : IDalamudPlugin
         if (gposing && !wasGposing && config.OpenOnGpose)
             mainWindow.IsOpen = true;
         wasGposing = gposing;
+
+        livePose.Poll();
+        if (livePose.Available && !wasLivePose)
+            // LivePose hooks the bone update while it starts; hook again after it so we run on top.
+            Framework.RunOnTick(engine.RequestRehook, TimeSpan.FromSeconds(2));
+        wasLivePose = livePose.Available;
+
+        engine.SetMode(CurrentMode());
     }
+
+    /// <summary>GPose, or posing yourself in the world while LivePose runs and this window is open (never in combat).</summary>
+    private PoseMode CurrentMode()
+    {
+        if (ClientState.IsGPosing)
+            return PoseMode.GPose;
+        if (livePose.Available && mainWindow.IsOpen && ObjectTable.LocalPlayer != null && !InCombat)
+            return PoseMode.LivePose;
+        return PoseMode.None;
+    }
+
+    internal static bool InCombat => Condition[ConditionFlag.InCombat];
 
     public void Dispose()
     {

@@ -33,7 +33,8 @@ public sealed unsafe class PosingEngine : IDisposable
     private bool brioLoadedAtHook;
     private readonly Configuration config;
     private readonly PoseState state;
-    private bool gposing;
+    private readonly LivePoseBridge livePose;
+    private bool rehookWanted;
 
     // Per-frame scratch, sized to the largest skeleton seen.
     private Quaternion[] animLocal = [];
@@ -44,10 +45,11 @@ public sealed unsafe class PosingEngine : IDisposable
 
     public string? Error { get; private set; }
 
-    public PosingEngine(Configuration config, PoseState state)
+    public PosingEngine(Configuration config, PoseState state, LivePoseBridge livePose)
     {
         this.config = config;
         this.state = state;
+        this.livePose = livePose;
         hookAddress = Plugin.SigScanner.ScanText(UpdateBonePhysicsSig);
         hook = CreateHook();
         Plugin.Framework.Update += OnFrameworkUpdate;
@@ -103,24 +105,41 @@ public sealed unsafe class PosingEngine : IDisposable
 
     private void OnFrameworkUpdate(IFramework framework)
     {
-        var now = Plugin.ClientState.IsGPosing;
-        if (gposing && !now)
+        if (rehookWanted)
         {
-            // GPose actors and their skeletons are gone; start clean next time.
-            state.Clear();
-            SkeletonInfo.ClearCache();
-            rigs.Clear();
-        }
-        // In case Brio's load slipped past the plugin-change event.
-        if (now && !gposing && !brioLoadedAtHook && BrioLoaded())
+            rehookWanted = false;
             Rehook();
-        gposing = now;
+        }
+    }
+
+    /// <summary>LivePose hooks the same function as Brio; call once it has started so ours runs after it.</summary>
+    public void RequestRehook() => rehookWanted = true;
+
+    /// <summary>Switching between GPose, LivePose and nothing: actors and skeletons change, so start clean.</summary>
+    public void SetMode(PoseMode mode)
+    {
+        if (state.Mode == mode)
+            return;
+        lock (state.Lock)
+        {
+            state.Clear();
+            state.Mode = mode;
+            if (mode == PoseMode.LivePose)
+                state.Selected = 0;
+        }
+        SkeletonInfo.ClearCache();
+        rigs.Clear();
+        if (mode != PoseMode.LivePose)
+            livePose.ForgetHistory();
+        // In case Brio's load slipped past the plugin-change event.
+        if (mode == PoseMode.GPose && !brioLoadedAtHook && BrioLoaded())
+            Rehook();
     }
 
     private nint Detour(nint a1)
     {
         var result = hook.Original(a1);
-        if (!gposing)
+        if (state.Mode == PoseMode.None)
             return result;
         try
         {
@@ -298,7 +317,18 @@ public sealed unsafe class PosingEngine : IDisposable
             UpdateAttachments(cb);
         }
 
-        // 6. Capture world transforms for the overlay and gizmo.
+        // 6. Mirror the edited side's limbs onto the other side.
+        if (MirrorStep(pose, info, actor, drag))
+            touched = true;
+
+        // 7. LivePose: hand finished edits over, so LivePose saves and shares them.
+        if (state.Mode == PoseMode.LivePose && actor.BakePending && state.Drag == null)
+        {
+            actor.BakePending = false;
+            Bake(info, actor, hipRoot);
+        }
+
+        // 8. Capture world transforms for the overlay and gizmo.
         var skelPos = (Vector3)skel->Transform.Position;
         var skelRot = (Quaternion)skel->Transform.Rotation;
         var skelScale = (Vector3)skel->Transform.Scale;
@@ -341,6 +371,9 @@ public sealed unsafe class PosingEngine : IDisposable
         }
 
         var jumps = 0;
+        var quiet = actor.QuietFrames > 0;
+        if (quiet)
+            actor.QuietFrames--;
         for (var i = 0; i < count; i++)
         {
             if (info.Limits[i] != null)
@@ -352,10 +385,107 @@ public sealed unsafe class PosingEngine : IDisposable
             actor.Incoming[i] = animLocal[i];
         }
 
-        if (jumps < JumpBones || !actor.IsEdited)
+        if (quiet || jumps < JumpBones || !actor.IsEdited)
             return false;
         actor.ClearForNewPose();
         return true;
+    }
+
+    private bool MirrorStep(hkaPose* pose, SkeletonInfo info, ActorPose actor, DragState? drag)
+    {
+        var done = false;
+        if (actor.MirrorAllFrom is { } from)
+        {
+            actor.MirrorAllFrom = null;
+            foreach (var root in Mirror.Roots(info, from))
+                MirrorSubtree(pose, info, actor, root);
+            done = true;
+        }
+        if (config.Mirror)
+        {
+            if (drag != null && drag.Kind is HandleKind.Hand or HandleKind.Foot or HandleKind.Elbow or HandleKind.Knee)
+                actor.MirrorRoots.Add(Mirror.PairRoot(info, drag.Bone));
+            foreach (var root in actor.MirrorRoots)
+                if (root >= 0 && root < info.Names.Length)
+                {
+                    MirrorSubtree(pose, info, actor, root);
+                    done = true;
+                }
+        }
+        actor.MirrorRoots.Clear();
+        return done;
+    }
+
+    /// <summary>
+    /// Copies the visible pose of a paired subtree (an arm, a leg, ...) onto its twin. Only the
+    /// body's jointed bones and bones someone has edited are copied, so physics bones (breasts,
+    /// skirts) keep swaying on their own. The result is stored as offsets like any other edit.
+    /// </summary>
+    private void MirrorSubtree(hkaPose* pose, SkeletonInfo info, ActorPose actor, int root)
+    {
+        foreach (var b in Mirror.Subtree(info, root))
+        {
+            var t = info.Twin[b];
+            if (t < 0)
+                continue;
+            var srcName = info.Names[b];
+            var dstName = info.Names[t];
+            if (info.Limits[b] == null && !actor.Offsets.ContainsKey(srcName) && !actor.Offsets.ContainsKey(dstName))
+                continue;
+
+            var ps = info.Parents[b];
+            var pt = info.Parents[t];
+            var srcLocal = ps >= 0 ? Quaternion.Inverse(ReadRot(pose, ps)) * ReadRot(pose, b) : ReadRot(pose, b);
+            var dstLocal = Mirror.Local(info, b, t, Quaternion.Normalize(srcLocal));
+
+            var offset = Quaternion.Normalize(Quaternion.Inverse(baseLocal[t]) * dstLocal);
+            if (MathF.Abs(offset.W) > 0.9999999f)
+                actor.Offsets.Remove(dstName);
+            else
+                actor.Offsets[dstName] = offset;
+            var parentRot = pt >= 0 ? ReadRot(pose, pt) : Quaternion.Identity;
+            Model(pose, t, true)->Rotation = FromQ(Quaternion.Normalize(parentRot * dstLocal));
+        }
+    }
+
+    /// <summary>
+    /// Turns everything Natural Pose is adding (offsets, hand shapes, the hips move) into turns on
+    /// top of what the bones get from the game and LivePose now, and adds them to LivePose's pose.
+    /// </summary>
+    private void Bake(SkeletonInfo info, ActorPose actor, int hipRoot)
+    {
+        var rotations = new Dictionary<string, Quaternion>();
+        for (var i = 0; i < info.Names.Length; i++)
+        {
+            var name = info.Names[i];
+            var hasOffset = actor.Offsets.TryGetValue(name, out var offset);
+            if (!hasOffset && shapeLocal[i] == null)
+                continue;
+            if (!hasOffset)
+                offset = Quaternion.Identity;
+            var change = Quaternion.Normalize(Quaternion.Inverse(animLocal[i]) * baseLocal[i] * offset);
+            if (MathF.Abs(change.W) < 0.9999999f)
+                rotations[name] = change;
+        }
+        var hipShift = actor.HipShift;
+        var hipBone = hipRoot >= 0 ? info.Names[hipRoot] : null;
+        if (rotations.Count == 0 && hipShift == Vector3.Zero)
+            return;
+
+        Plugin.Framework.RunOnFrameworkThread(() =>
+        {
+            if (!livePose.Bake(rotations, hipBone, hipShift))
+                return; // Keep the edits here so nothing is lost; the window shows why.
+            // LivePose applies it on its next tick; drop ours on the same tick so nothing doubles up.
+            Plugin.Framework.RunOnTick(() =>
+            {
+                lock (state.Lock)
+                {
+                    actor.ClearLayer();
+                    actor.QuietFrames = 10;
+                }
+            }, delayTicks: 1);
+        });
     }
 
     private void SolveDrag(hkaPose* pose, FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton* skel, SkeletonInfo info,
@@ -388,7 +518,7 @@ public sealed unsafe class PosingEngine : IDisposable
         var target = Vector3.Transform(drag.TargetWorld - skelPos, Quaternion.Inverse(skelRot)) / skelScale;
 
         var hipBefore = hipRoot >= 0 ? rig.Pos[hipRoot] : Vector3.Zero;
-        var solver = new IkSolver(rig, info, limitsOn, leeway);
+        var solver = new IkSolver(rig, info, limitsOn, leeway) { SagittalSpine = config.Mirror };
         var side = info.Names[drag.Bone].EndsWith("_r") ? "r" : "l";
         switch (drag.Kind)
         {

@@ -15,6 +15,10 @@ public sealed unsafe class SkeletonInfo
     public readonly ResolvedLimit?[] Limits;
     public readonly List<int>[] Children;
     public readonly Dictionary<string, int> Index = new();
+    /// <summary>The other side's bone (_l ↔ _r), or -1 for centre and unpaired bones.</summary>
+    public readonly int[] Twin;
+    /// <summary>Body's left direction in model space: the normal of the left/right mirror plane.</summary>
+    public Vector3 MirrorNormal { get; private set; } = Vector3.UnitX;
 
     private static readonly Dictionary<nint, SkeletonInfo> Cache = new();
 
@@ -62,6 +66,7 @@ public sealed unsafe class SkeletonInfo
         RestRot = new Quaternion[count];
         Limits = new ResolvedLimit?[count];
         Children = new List<int>[count];
+        Twin = new int[count];
 
         for (var i = 0; i < count; i++)
         {
@@ -82,6 +87,17 @@ public sealed unsafe class SkeletonInfo
                 RestPos[i] = t;
                 RestRot[i] = r;
             }
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            Twin[i] = -1;
+            var name = Names[i];
+            if (name.Length < 3 || name[^2] != '_' || (name[^1] != 'l' && name[^1] != 'r'))
+                continue;
+            var other = name[..^1] + (name[^1] == 'l' ? "r" : "l");
+            if (Index.TryGetValue(other, out var t))
+                Twin[i] = t;
         }
 
         ResolveLimits();
@@ -120,6 +136,8 @@ public sealed unsafe class SkeletonInfo
             if (l != Vector3.Zero)
                 left = l;
         }
+
+        MirrorNormal = Vector3.Normalize(left);
 
         foreach (var (bone, spec) in JointTable.ByBone)
         {

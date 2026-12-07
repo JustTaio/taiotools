@@ -85,6 +85,8 @@ A posing tool for GPose. With **Realistic limits** on, every joint stays within 
 - **Pins**: right-click a hand or foot to pin it (gold ring). Pinned limbs stay where they are while you pose the rest. Feet start pinned.
 - **Hand shapes**: select a hand or finger and pick Relaxed, Grip, Fist, Point, Pinch, Spread or Flat, with a strength slider and a both-hands option.
 - **Rotate gizmo**: click any bone to fine-tune it. Undo, redo, reset bone and reset pose are in the toolbar.
+- **Mirror left/right**: whatever you do to one arm, leg, hand or foot happens to the other side too, relative to the body, so the spine, neck, head and hips stay free. In mirror mode a hand drag only bends the spine forwards or backwards, so both hands land on matching spots. **Copy left to right** and **Copy right to left** make an existing pose symmetrical in one click.
+- **Posing in the world with LivePose**: with Simple Heels' LivePose turned on (`/heels livepose`), open `/npose` outside GPose to pose yourself with the same handles and limits. Each finished drag, gizmo turn or hand shape is added to your LivePose pose for the emote you're doing, so LivePose saves it and synced friends see it. Undo, redo and reset work on that LivePose pose. Posing pauses in combat.
 
 Don't pose the same actor in Brio at the same time; the two will fight over the bones.
 

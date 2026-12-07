@@ -14,6 +14,8 @@ public sealed class Configuration : IPluginConfiguration
     public bool ShowAllBonesInOverlay;
     public bool DragHandles = true;
     public bool ShapeBothHands;
+    /// <summary>Edits to one side are mirrored onto the other.</summary>
+    public bool Mirror;
     public bool GizmoLocal = true;
     /// <summary>Extra degrees added to every limit, for stylised poses.</summary>
     public float Leeway;

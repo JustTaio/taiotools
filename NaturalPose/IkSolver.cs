@@ -16,6 +16,13 @@ public sealed class IkSolver
     private readonly SkeletonInfo info;
     private readonly bool limits;
     private readonly float leeway;
+    private bool sagittalNow;
+
+    /// <summary>
+    /// Mirror mode: when a hand drag spills into the spine, the spine may only bend forwards or
+    /// backwards, so the body stays symmetrical and the mirrored hand lands on the mirrored spot.
+    /// </summary>
+    public bool SagittalSpine { get; init; }
 
     public IkSolver(PoseRig rig, SkeletonInfo info, bool limits, float leeway)
     {
@@ -48,10 +55,23 @@ public sealed class IkSolver
         if (toEff.LengthSquared() < 1e-10f || toTarget.LengthSquared() < 1e-10f)
             return;
         var q = LimitSolver.FromTo(Vector3.Normalize(toEff), Vector3.Normalize(toTarget));
+        if (sagittalNow && info.Twin[j] < 0)
+            q = AboutBodyLeft(j, q);
         if (weight < 1f)
             q = Quaternion.Slerp(Quaternion.Identity, q, weight);
         rig.SetRot(j, q * rig.Rot[j]);
         Clamp(j);
+    }
+
+    /// <summary>Keeps only the part of a turn that bends forwards/backwards (about the body's left axis, as the parent sees it).</summary>
+    private Quaternion AboutBodyLeft(int j, Quaternion q)
+    {
+        var p = info.Parents[j];
+        var frame = p >= 0 ? rig.Rot[p] * Quaternion.Inverse(info.RestRot[p]) : Quaternion.Identity;
+        var axis = Vector3.Normalize(Vector3.Transform(info.MirrorNormal, frame));
+        var along = Vector3.Dot(new Vector3(q.X, q.Y, q.Z), axis);
+        var twist = new Quaternion(axis * along, q.W);
+        return twist.LengthSquared() < 1e-12f ? Quaternion.Identity : Quaternion.Normalize(twist);
     }
 
     private void Ccd(IReadOnlyList<int> chain, int eff, Vector3 target, int iterations, float spineWeight = 1f, int armBones = 0)
@@ -187,7 +207,9 @@ public sealed class IkSolver
             if (e < 0)
                 continue;
             chain.Add(e);
+            sagittalNow = SagittalSpine;
             Ccd(chain, c, target, 6, spineWeight: 0.6f, armBones: 2);
+            sagittalNow = false;
             if (Error(c, target) < Tolerance)
                 return;
         }

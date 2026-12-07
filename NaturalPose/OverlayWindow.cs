@@ -43,7 +43,7 @@ public sealed unsafe class OverlayWindow : Window
     }
 
     public override bool DrawConditions()
-        => Plugin.ClientState.IsGPosing && config.ShowOverlay && state.Selected >= 0 && !Plugin.GameGui.GameUiHidden;
+        => state.Mode != PoseMode.None && config.ShowOverlay && state.Selected >= 0 && !Plugin.GameGui.GameUiHidden;
 
     public override void PreDraw()
     {
@@ -64,10 +64,12 @@ public sealed unsafe class OverlayWindow : Window
         {
             if (!state.Actors.TryGetValue(state.Selected, out var actor) || !actor.Valid || actor.Info is not { } info)
             {
-                EndDrag();
+                EndDrag(null);
                 return;
             }
             var hovered = DrawBones(actor, info);
+            if (config.Mirror)
+                DrawMirrorMarker(actor, info);
             HandleMouse(actor, info, hovered);
             if (state.Drag == null && pressBone < 0)
                 DrawGizmo(actor, info);
@@ -169,7 +171,7 @@ public sealed unsafe class OverlayWindow : Window
         {
             ImGui.SetNextFrameWantCaptureMouse(true);
             if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
-                EndDrag();
+                EndDrag(actor);
             else
                 MoveTarget(drag, mouse);
             return;
@@ -224,15 +226,40 @@ public sealed unsafe class OverlayWindow : Window
         }
         else if (ImGui.IsMouseClicked(ImGuiMouseButton.Right) && Handles.Pinnable(kind))
         {
-            if (!actor.Pins.Remove(name))
-                actor.Pins.Add(name);
+            var pin = !actor.Pins.Contains(name);
+            SetPin(actor, name, pin);
+            if (config.Mirror && info.Twin[hovered] >= 0)
+                SetPin(actor, info.Names[info.Twin[hovered]], pin);
         }
     }
 
-    private void EndDrag()
+    private static void SetPin(ActorPose actor, string bone, bool pinned)
     {
+        if (pinned)
+            actor.Pins.Add(bone);
+        else
+            actor.Pins.Remove(bone);
+    }
+
+    private void EndDrag(ActorPose? actor)
+    {
+        if (state.Drag != null && actor != null && state.Mode == PoseMode.LivePose)
+            actor.BakePending = true;
         state.Drag = null;
         pressBone = -1;
+    }
+
+    /// <summary>A small tag above the head while mirror mode is on.</summary>
+    private void DrawMirrorMarker(ActorPose actor, SkeletonInfo info)
+    {
+        if (!info.Index.TryGetValue("j_kao", out var head) || head >= screen.Length || !onScreen[head])
+            return;
+        const string text = "Mirror L/R";
+        var size = ImGui.CalcTextSize(text);
+        var pos = screen[head] - new Vector2(size.X / 2, size.Y + 28);
+        var dl = ImGui.GetWindowDrawList();
+        dl.AddRectFilled(pos - new Vector2(5, 2), pos + size + new Vector2(5, 2), ImGui.GetColorU32(new Vector4(0.1f, 0.1f, 0.15f, 0.75f)), 4f);
+        dl.AddText(pos, ImGui.GetColorU32(HandleColor), text);
     }
 
     /// <summary>
@@ -329,6 +356,8 @@ public sealed unsafe class OverlayWindow : Window
         var usingNow = ImGuizmo.IsUsing();
         if (usingNow && !wasUsingGizmo)
             actor.Snapshot();
+        if (!usingNow && wasUsingGizmo && state.Mode == PoseMode.LivePose)
+            actor.BakePending = true;
         wasUsingGizmo = usingNow;
         if (ImGuizmo.IsOver() || usingNow)
             ImGui.SetNextFrameWantCaptureMouse(true);
@@ -339,5 +368,7 @@ public sealed unsafe class OverlayWindow : Window
         // World -> model space, then express as an offset on top of the animated rotation.
         var modelRot = Quaternion.Inverse(actor.SkeletonRot) * Quaternion.Normalize(worldRot);
         actor.Offsets[info.Names[bone]] = Quaternion.Normalize(Quaternion.Inverse(b.AnimRot) * modelRot);
+        if (config.Mirror)
+            actor.MirrorRoots.Add(Mirror.PairRoot(info, bone));
     }
 }

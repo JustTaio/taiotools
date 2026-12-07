@@ -15,14 +15,18 @@ public sealed class MainWindow : Window
 
     private readonly Configuration config;
     private readonly PoseState state;
+    private readonly LivePoseBridge livePose;
     private readonly Func<string?> engineError;
     private string filter = string.Empty;
+    /// <summary>LivePose mode: hand shapes go straight into LivePose, so the strength is picked first.</summary>
+    private float pickStrength = 1f;
 
-    public MainWindow(Configuration config, PoseState state, Func<string?> engineError)
+    public MainWindow(Configuration config, PoseState state, LivePoseBridge livePose, Func<string?> engineError)
         : base("Natural Pose###NaturalPoseMain")
     {
         this.config = config;
         this.state = state;
+        this.livePose = livePose;
         this.engineError = engineError;
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(340, 420), MaximumSize = new Vector2(2000, 2000) };
         Size = new Vector2(380, 640);
@@ -31,9 +35,15 @@ public sealed class MainWindow : Window
 
     public override void Draw()
     {
-        if (!Plugin.ClientState.IsGPosing)
+        var mode = state.Mode;
+        if (mode == PoseMode.None)
         {
-            ImGui.TextWrapped("Enter GPose to start posing.");
+            if (Plugin.InCombat && livePose.Available)
+                ImGui.TextWrapped("Posing is paused while you're in combat.");
+            else if (livePose.Available)
+                ImGui.TextWrapped("Getting ready...");
+            else
+                ImGui.TextWrapped("Enter GPose to start posing.\n\nTo pose yourself out in the world, turn on LivePose in Simple Heels (/heels livepose). Synced friends then see your pose too.");
             return;
         }
         if (engineError() is { } error)
@@ -41,7 +51,16 @@ public sealed class MainWindow : Window
 
         DrawLimitsButton();
         ImGui.Separator();
-        DrawActorPicker();
+        if (mode == PoseMode.LivePose)
+        {
+            ImGui.TextWrapped("Posing yourself through LivePose. Each finished edit is saved to your LivePose pose for this emote, and synced friends see it.");
+            if (livePose.Problem is { } problem)
+                ImGui.TextColored(Warn, problem);
+        }
+        else
+        {
+            DrawActorPicker();
+        }
 
         lock (state.Lock)
         {
@@ -72,6 +91,12 @@ public sealed class MainWindow : Window
         ImGui.PopStyleColor(3);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("When on, edited joints stop at what a real body can do:\nelbows and knees bend one way, heads don't spin, fingers don't bend backwards.");
+
+        ImGui.SetNextItemWidth(160);
+        if (ImGui.Checkbox("Mirror left/right", ref config.Mirror))
+            config.Save();
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Whatever you do to one arm, leg, hand or foot happens to the other side too.\nThe spine, neck, head and hips stay free.");
 
         ImGui.SetNextItemWidth(160);
         if (ImGui.SliderFloat("Leeway", ref config.Leeway, 0f, 30f, "+%.0f°"))
@@ -146,38 +171,91 @@ public sealed class MainWindow : Window
 
     private void DrawToolbar(ActorPose actor, SkeletonInfo info)
     {
-        ImGui.BeginDisabled(!actor.CanUndo);
-        if (ImGui.Button("Undo"))
-            actor.Undo();
-        ImGui.EndDisabled();
-        ImGui.SameLine();
-        ImGui.BeginDisabled(!actor.CanRedo);
-        if (ImGui.Button("Redo"))
-            actor.Redo();
-        ImGui.EndDisabled();
-        ImGui.SameLine();
-
+        var live = state.Mode == PoseMode.LivePose;
         var bone = state.SelectedBone;
-        var boneEdited = bone >= 0 && bone < info.Names.Length && actor.Offsets.ContainsKey(info.Names[bone]);
-        ImGui.BeginDisabled(!boneEdited);
-        if (ImGui.Button("Reset bone"))
+        var hasBone = bone >= 0 && bone < info.Names.Length;
+
+        ImGui.BeginDisabled(live ? !livePose.CanUndo : !actor.CanUndo);
+        if (ImGui.Button("Undo"))
         {
-            actor.Snapshot();
-            actor.Offsets.Remove(info.Names[bone]);
+            if (live)
+                livePose.Undo();
+            else
+                actor.Undo();
         }
         ImGui.EndDisabled();
         ImGui.SameLine();
-        ImGui.BeginDisabled(!actor.IsEdited);
+        ImGui.BeginDisabled(live ? !livePose.CanRedo : !actor.CanRedo);
+        if (ImGui.Button("Redo"))
+        {
+            if (live)
+                livePose.Redo();
+            else
+                actor.Redo();
+        }
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+
+        ImGui.BeginDisabled(live ? !hasBone : !(hasBone && actor.Offsets.ContainsKey(info.Names[bone])));
+        if (ImGui.Button("Reset bone"))
+        {
+            if (live)
+            {
+                livePose.ResetBone(info.Names[bone]);
+            }
+            else
+            {
+                actor.Snapshot();
+                actor.Offsets.Remove(info.Names[bone]);
+            }
+        }
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!live && !actor.IsEdited);
         if (ImGui.Button("Reset pose"))
-            actor.ResetAll();
+        {
+            if (live)
+            {
+                livePose.ResetCurrent();
+                actor.ClearLayer();
+                actor.Pins.Clear();
+                actor.Pins.UnionWith(Handles.DefaultPins);
+            }
+            else
+            {
+                actor.ResetAll();
+            }
+        }
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip("Clears every bone edit, the hips move and hand shapes, and puts the pins back on the feet.");
-        if ((DateTime.Now - actor.ClearedForNewPose).TotalSeconds < 10)
+            ImGui.SetTooltip(live
+                ? "Clears your LivePose pose for the emote you're doing now, and puts the pins back on the feet."
+                : "Clears every bone edit, the hips move and hand shapes, and puts the pins back on the feet.");
+
+        if (ImGui.Button("Copy left to right"))
+            CopySide(actor, "l");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Makes the right side mirror the left: arms, legs, hands and feet.");
+        ImGui.SameLine();
+        if (ImGui.Button("Copy right to left"))
+            CopySide(actor, "r");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Makes the left side mirror the right: arms, legs, hands and feet.");
+
+        if (!live && (DateTime.Now - actor.ClearedForNewPose).TotalSeconds < 10)
             ImGui.TextColored(Warn, "A new pose was loaded (e.g. a Brio import), so this actor's edits were cleared. Undo brings them back.");
         ImGui.TextColored(Dim, "Drag purple handles to move · right-click a hand or foot to pin it.");
         ImGui.TextColored(Dim, "Hold Alt while dragging to move towards or away from the camera.");
         ImGui.TextColored(Dim, "Tip: pause motion in GPose so the animation holds still.");
+    }
+
+    private void CopySide(ActorPose actor, string from)
+    {
+        if (state.Mode != PoseMode.LivePose)
+            actor.Snapshot();
+        actor.MirrorAllFrom = from;
+        if (state.Mode == PoseMode.LivePose)
+            actor.BakePending = true;
     }
 
     private void DrawSelectedBone(ActorPose actor, SkeletonInfo info)
@@ -223,10 +301,12 @@ public sealed class MainWindow : Window
 
     private void DrawHandShapes(ActorPose actor, string side)
     {
-        var sides = config.ShapeBothHands ? new[] { "l", "r" } : new[] { side };
+        var both = config.ShapeBothHands || config.Mirror;
+        var live = state.Mode == PoseMode.LivePose;
+        var sides = both ? new[] { "l", "r" } : new[] { side };
         actor.Shapes.TryGetValue(side, out var current);
 
-        ImGui.TextColored(Dim, config.ShapeBothHands ? "Hand shape (both hands)" : "Hand shape");
+        ImGui.TextColored(Dim, both ? "Hand shape (both hands)" : "Hand shape");
         var first = true;
         foreach (var shape in Enum.GetValues<HandShape>())
         {
@@ -239,20 +319,34 @@ public sealed class MainWindow : Window
             if (ImGui.SmallButton(shape.ToString()))
             {
                 actor.Snapshot();
-                var strength = current?.Strength ?? 1f;
+                var strength = live ? pickStrength : current?.Strength ?? 1f;
                 foreach (var s in sides)
                 {
                     actor.Shapes[s] = new HandShapeState { Shape = shape, Strength = strength };
                     ClearFingerOffsets(actor, s);
                 }
+                if (live)
+                    actor.BakePending = true;
             }
             if (active)
                 ImGui.PopStyleColor();
         }
 
+        ImGui.BeginDisabled(config.Mirror);
         if (ImGui.Checkbox("Both hands", ref config.ShapeBothHands))
             config.Save();
-        if (current != null)
+        ImGui.EndDisabled();
+        if (live)
+        {
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(120);
+            var percent = pickStrength * 100f;
+            if (ImGui.SliderFloat("Strength", ref percent, 0f, 100f, "%.0f%%"))
+                pickStrength = percent / 100f;
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("How strongly the next shape you pick bends the fingers.");
+        }
+        else if (current != null)
         {
             ImGui.SameLine();
             ImGui.SetNextItemWidth(120);
