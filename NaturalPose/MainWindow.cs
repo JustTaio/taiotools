@@ -173,6 +173,8 @@ public sealed class MainWindow : Window
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip("Clears every bone edit, the hips move and hand shapes, and puts the pins back on the feet.");
+        if ((DateTime.Now - actor.ClearedForNewPose).TotalSeconds < 10)
+            ImGui.TextColored(Warn, "A new pose was loaded (e.g. a Brio import), so this actor's edits were cleared. Undo brings them back.");
         ImGui.TextColored(Dim, "Drag purple handles to move · right-click a hand or foot to pin it.");
         ImGui.TextColored(Dim, "Hold Alt while dragging to move towards or away from the camera.");
         ImGui.TextColored(Dim, "Tip: pause motion in GPose so the animation holds still.");

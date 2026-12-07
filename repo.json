@@ -105,7 +105,7 @@
     "InternalName": "NaturalPose",
     "Author": "taio",
     "Name": "Natural Pose",
-    "AssemblyVersion": "0.1.0.0",
+    "AssemblyVersion": "0.1.1.0",
     "Punchline": "Pose actors in GPose without bending anyone the wrong way.",
     "Description": "A bone posing tool for GPose with one button that turns on realistic joint limits. Elbows and knees only bend the way they really bend, heads can't spin round, and spines and fingers stay within a human range. Drag a hand, foot, hip or head handle and the rest of the body follows, pin hands and feet in place, swing elbows and knees, and pick hand shapes like Fist, Point or Grip. Click a bone to fine-tune it with the rotate gizmo.",
     "ApplicableVersion": "any",
@@ -121,9 +121,9 @@
     "IsHide": false,
     "IsTestingExclusive": false,
     "AcceptsFeedback": false,
-    "LastUpdate": 1795904460,
-    "DownloadLinkInstall": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.1.0/NaturalPose.zip",
-    "DownloadLinkUpdate": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.1.0/NaturalPose.zip",
-    "DownloadLinkTesting": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.1.0/NaturalPose.zip"
+    "LastUpdate": 1796642160,
+    "DownloadLinkInstall": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.1.1/NaturalPose.zip",
+    "DownloadLinkUpdate": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.1.1/NaturalPose.zip",
+    "DownloadLinkTesting": "https://github.com/JustTaio/taiotools/releases/download/NaturalPose-v0.1.1/NaturalPose.zip"
   }
 ]

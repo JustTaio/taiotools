@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Numerics;
 
@@ -64,6 +65,10 @@ public sealed class ActorPose
     public BoneView[] Bones = [];
     public Quaternion SkeletonRot = Quaternion.Identity;
     public bool Valid;
+    /// <summary>Last frame's incoming (pre-edit) local rotations, to spot a new pose arriving.</summary>
+    public Quaternion[] Incoming = [];
+    /// <summary>When edits were last cleared because a new pose came in.</summary>
+    public DateTime ClearedForNewPose = DateTime.MinValue;
 
     public bool CanUndo => undo.Count > 0;
     public bool CanRedo => redo.Count > 0;
@@ -112,6 +117,16 @@ public sealed class ActorPose
             return;
         to.Push(Take());
         Restore(from.Pop());
+    }
+
+    /// <summary>Drop the edits (keeping pins) because a different pose was loaded underneath them.</summary>
+    public void ClearForNewPose()
+    {
+        Snapshot();
+        Offsets.Clear();
+        HipShift = Vector3.Zero;
+        Shapes.Clear();
+        ClearedForNewPose = DateTime.Now;
     }
 
     public void ResetAll()

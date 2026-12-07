@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Dalamud.Hooking;
+using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
@@ -27,7 +28,9 @@ public sealed unsafe class PosingEngine : IDisposable
 
     private delegate nint UpdateBonePhysicsDelegate(nint a1);
 
-    private readonly Hook<UpdateBonePhysicsDelegate> hook;
+    private Hook<UpdateBonePhysicsDelegate> hook;
+    private readonly nint hookAddress;
+    private bool brioLoadedAtHook;
     private readonly Configuration config;
     private readonly PoseState state;
     private bool gposing;
@@ -45,16 +48,57 @@ public sealed unsafe class PosingEngine : IDisposable
     {
         this.config = config;
         this.state = state;
-        var address = Plugin.SigScanner.ScanText(UpdateBonePhysicsSig);
-        hook = Plugin.GameInterop.HookFromAddress<UpdateBonePhysicsDelegate>(address, Detour);
-        hook.Enable();
+        hookAddress = Plugin.SigScanner.ScanText(UpdateBonePhysicsSig);
+        hook = CreateHook();
         Plugin.Framework.Update += OnFrameworkUpdate;
+        Plugin.PluginInterface.ActivePluginsChanged += OnPluginsChanged;
     }
 
     public void Dispose()
     {
+        Plugin.PluginInterface.ActivePluginsChanged -= OnPluginsChanged;
         Plugin.Framework.Update -= OnFrameworkUpdate;
         hook.Dispose();
+    }
+
+    private static bool BrioLoaded()
+    {
+        foreach (var plugin in Plugin.PluginInterface.InstalledPlugins)
+            if (plugin.IsLoaded && string.Equals(plugin.InternalName, "Brio", StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Brio hooks the same function. Whichever hook was made last runs its pose work last, so
+    /// re-hooking after Brio loads keeps Natural Pose on top of Brio's pose. Otherwise Brio's
+    /// pose lands on top of ours, and the overlay and drags work on a skeleton nobody can see.
+    /// </summary>
+    private Hook<UpdateBonePhysicsDelegate> CreateHook()
+    {
+        brioLoadedAtHook = BrioLoaded();
+        var created = Plugin.GameInterop.HookFromAddress<UpdateBonePhysicsDelegate>(hookAddress, Detour);
+        created.Enable();
+        return created;
+    }
+
+    private void Rehook()
+    {
+        hook.Dispose();
+        hook = CreateHook();
+        Plugin.Log.Debug("Natural Pose: re-hooked to run after Brio");
+    }
+
+    private void OnPluginsChanged(IActivePluginsChangedEventArgs args)
+    {
+        if (args.Kind == PluginListInvalidationKind.Unloaded)
+            return;
+        foreach (var name in args.AffectedInternalNames)
+            if (string.Equals(name, "Brio", StringComparison.OrdinalIgnoreCase))
+            {
+                Plugin.Framework.RunOnFrameworkThread(Rehook);
+                return;
+            }
     }
 
     private void OnFrameworkUpdate(IFramework framework)
@@ -67,6 +111,9 @@ public sealed unsafe class PosingEngine : IDisposable
             SkeletonInfo.ClearCache();
             rigs.Clear();
         }
+        // In case Brio's load slipped past the plugin-change event.
+        if (now && !gposing && !brioLoadedAtHook && BrioLoaded())
+            Rehook();
         gposing = now;
     }
 
@@ -180,6 +227,12 @@ public sealed unsafe class PosingEngine : IDisposable
             shapeLocal[i] = null;
         }
 
+        if (DetectNewPose(actor, info, count))
+        {
+            if (drag != null)
+                state.Drag = drag = null;
+        }
+
         // 2. Hand shapes replace the animation's fingers (blended by strength).
         foreach (var (side, shape) in actor.Shapes)
             foreach (var (bone, local) in HandShapes.Locals(info, side, shape.Shape))
@@ -267,6 +320,41 @@ public sealed unsafe class PosingEngine : IDisposable
                 view.HasReading = true;
             }
         }
+        return true;
+    }
+
+    // A pose import swaps most of the body in one frame; animation and other posing tools move a few bones at a time.
+    private const float JumpAngle = 20f * MathF.PI / 180f;
+    private const int JumpBones = 5;
+
+    /// <summary>
+    /// When a whole new pose arrives underneath (a Brio pose import, a reset, a new animation),
+    /// edits made for the old one would land on top of it and twist it, so clear them. Undo brings them back.
+    /// </summary>
+    private bool DetectNewPose(ActorPose actor, SkeletonInfo info, int count)
+    {
+        if (actor.Incoming.Length != count)
+        {
+            actor.Incoming = new Quaternion[count];
+            Array.Copy(animLocal, actor.Incoming, count);
+            return false;
+        }
+
+        var jumps = 0;
+        for (var i = 0; i < count; i++)
+        {
+            if (info.Limits[i] != null)
+            {
+                var dot = MathF.Min(1f, MathF.Abs(Quaternion.Dot(actor.Incoming[i], animLocal[i])));
+                if (2f * MathF.Acos(dot) > JumpAngle)
+                    jumps++;
+            }
+            actor.Incoming[i] = animLocal[i];
+        }
+
+        if (jumps < JumpBones || !actor.IsEdited)
+            return false;
+        actor.ClearForNewPose();
         return true;
     }
 
